@@ -1,25 +1,32 @@
 """
-MetroMart Nairobi - synthetic multi-table retail dataset (v2)
+Synthetic retail data for MetroMart Nairobi, a fictional five-branch supermarket.
 
-Everything here is SIMULATED. Brand names and base prices come from your
-original script; the price changes, seasonality and the CBD decline are
-assumptions made for practice, not real market data.
+All data is SIMULATED. Prices, price changes, shopping patterns and branch
+performance are assumptions for a portfolio project, not real market data.
 
-Tables written to ./metromart_data/:
-  branches.csv           branch_id, branch_name, area
-  products.csv           product_id, product_name, category
-  product_price_history  price_id, product_id, effective_date, unit_cost_kes, selling_price_kes
-  customers.csv          customer_id, signup_date, home_branch_id, area_raw   (area_raw is messy)
-  transactions.csv       transaction_id, sale_date, branch_id, customer_id, payment_method (messy)
-  transaction_items.csv  line_id, transaction_id, product_id, quantity, unit_price_kes
+Usage:  python generate_metromart.py
+Output: six CSV files in ./metromart_data/
 
-Planted problems for you to find / clean with SQL:
-  - ~25% of transactions have a blank customer_id (anonymous walk-ins)
-  - messy payment_method spellings (mpesa, M-Pesa, MPESA)
-  - messy customers.area_raw (casing, stray spaces)
-  - ~1.5% exact duplicate rows in transactions, ~1% in transaction_items
-  - ~0.5% of item lines with quantity = -1 (system glitch)
-  - a gradual sales decline at one branch late in the period (find which, and when it starts)
+  branches.csv               branch_id, branch_name, area
+  products.csv               product_id, product_name, category
+  product_price_history.csv  price_id, product_id, effective_date, unit_cost_kes, selling_price_kes
+  customers.csv              customer_id, signup_date, home_branch_id, area_raw
+  transactions.csv           transaction_id, sale_date, branch_id, customer_id, payment_method
+  transaction_items.csv      line_id, transaction_id, product_id, quantity, unit_price_kes
+
+Patterns built into the data:
+  - more transactions and larger quantities from the 28th to the 5th
+  - higher sales in December and January
+  - a gradual decline at the CBD branch from mid-August 2026
+
+Data quality issues, to be handled in the SQL cleaning step:
+  - blank customer_id for walk-in shoppers (at least 25% of transactions)
+  - inconsistent M-PESA spellings
+  - inconsistent casing and spacing in customer areas
+  - duplicate rows in transactions (~1.5%) and transaction_items (~1%)
+  - invalid quantities of -1 (~0.5% of item lines)
+
+A fixed random seed makes the output reproducible.
 """
 import csv
 import os
@@ -53,8 +60,8 @@ products = [
     (10, "Fresh & Cool Body Lotion 400ml", "Personal Care", 175, 260, 3),
 ]
 
-# Simulated price changes. Cost moves first, shelf price follows with a lag,
-# so margins squeeze and recover - good material for margin analysis.
+# Two price changes per product. Cost and shelf price move by different random
+# amounts, so margins vary over time.
 price_change_dates = [date(2025, 7, 1), date(2026, 2, 1)]
 price_history = []  # price_id, product_id, effective_date, cost, price
 price_id = 1
@@ -72,19 +79,14 @@ for pid, _, _, cost0, price0, _ in products:
         price_id += 1
 
 
-def price_on(pid, d):
-    """Latest shelf price effective on or before date d."""
-    rows = [r for r in price_history if r[1] == pid and r[2] <= d.isoformat()]
-    return rows[-1][4]
-
-
-# precompute price lookup per product per change window for speed
+# (effective_date, selling_price) pairs for each product
 price_lookup = {}
 for pid, *_ in products:
     price_lookup[pid] = [(r[2], r[4]) for r in price_history if r[1] == pid]
 
 
-def fast_price(pid, d):
+def price_on(pid, d):
+    """Shelf price in effect on date d."""
     iso = d.isoformat()
     p = None
     for eff, price in price_lookup[pid]:
@@ -143,7 +145,7 @@ for offset in range((end_date - start_date).days + 1):
     d = start_date + timedelta(days=offset)
     payday = d.day >= 28 or d.day <= 5
     base = random.randint(16, 24) if payday else random.randint(10, 16)
-    # assumed seasonality: December shopping bump, January back-to-school bump
+    # seasonality: December shopping and January back-to-school
     season = 1.25 if d.month == 12 else 1.10 if d.month == 1 else 1.0
     n_txns = round(base * season)
 
@@ -176,7 +178,7 @@ for offset in range((end_date - start_date).days + 1):
                 qty = random.choices([1, 2, 3], weights=[0.60, 0.30, 0.10])[0]
             if random.random() < 0.005:
                 qty = -1
-            line = [line_counter, tid, pid, qty, fast_price(pid, d)]
+            line = [line_counter, tid, pid, qty, price_on(pid, d)]
             item_rows.append(line)
             if random.random() < 0.01:
                 item_rows.append(line.copy())  # exact duplicate line
